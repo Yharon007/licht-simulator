@@ -4,6 +4,8 @@ import type { SolveInput, SolveResult } from './types';
 
 /** Darunter liegen die brauchbaren Lichtrichtungen fast in einer Ebene */
 const MIN_CONDITION = 1e-3;
+/** Gewicht der Annahme „Fläche zeigt zur Kamera“, wenn zu wenig Licht ankam */
+const PRIOR = 0.05;
 
 /**
  * Photometric Stereo: Helligkeit = Grundfarbe * (Normale · Lichtrichtung).
@@ -26,9 +28,14 @@ export function solve(
   const use = new Uint8Array(count);
   const scaled = new Float64Array(3);
 
-  /** Löst (Σ L·Lᵀ) · x = Σ L·Helligkeit; false, wenn nicht eindeutig lösbar */
-  const leastSquares = (): boolean => {
-    let xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0, bx = 0, by = 0, bz = 0;
+  /**
+   * Löst (Σ L·Lᵀ) · x = Σ L·Helligkeit; false, wenn nicht eindeutig lösbar.
+   * `prior` zieht die Lösung leicht zu „Fläche zeigt zur Kamera“, `frontal`
+   * ist deren angenommene Helligkeit.
+   */
+  const leastSquares = (prior = 0, frontal = 0): boolean => {
+    let xx = prior, xy = 0, xz = 0, yy = prior, yz = 0, zz = prior;
+    let bx = 0, by = 0, bz = prior * frontal;
     for (let i = 0; i < count; i++) {
       if (!use[i]) continue;
       const [x, y, z] = photos[i].light;
@@ -66,19 +73,16 @@ export function solve(
         brightest = Math.max(brightest, brightness[i]);
       }
 
-      // Erst streng (ohne Schatten und Überbelichtung). Bleiben zu wenige
-      // Fotos übrig, schrittweise lockern, damit keine Löcher entstehen.
+      // Schatten und überbelichtete Stellen zählen nicht mit
       for (let i = 0; i < count; i++) {
         use[i] = exposed[i] && brightness[i] > SHADOW_RATIO * brightest ? 1 : 0;
       }
       let solved = leastSquares();
       if (!solved) {
-        use.set(exposed);
-        solved = leastSquares();
-      }
-      if (!solved) {
-        use.fill(1);
-        solved = leastSquares();
+        // Tiefe Falten sehen oft nur ein oder zwei Lampen. Das reicht nicht für
+        // eine eindeutige Lösung, also mit der Annahme „zeigt zur Kamera“ ergänzen.
+        if (!use.includes(1)) use.fill(1);
+        solved = leastSquares(PRIOR, brightest);
       }
 
       // Sichtbare Flächen können nicht von der Kamera wegzeigen.

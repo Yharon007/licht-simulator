@@ -1,3 +1,4 @@
+import { brightestImage } from '../core/mask';
 import { meanAngleError } from '../core/synthetic';
 import { toThumbnail } from '../project/images';
 import { runJob } from '../worker/client';
@@ -43,6 +44,8 @@ export function showDemoScreen(root: HTMLElement): Cleanup {
         const error = meanAngleError(figure.normals, trueNormals, mask);
         const degrees = error.toLocaleString('de', { maximumFractionDigits: 1, minimumFractionDigits: 1 });
         closeLight = showLightScreen(root, figure, {
+          original: brightestImage(photos.map((photo) => photo.rgba)),
+          name: 'Demo-Kugel',
           note: `Selbsttest: Flächen im Schnitt auf ${degrees}° genau berechnet.`,
         });
       } catch (error) {

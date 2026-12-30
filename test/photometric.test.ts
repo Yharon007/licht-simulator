@@ -50,6 +50,19 @@ describe('Photometric Stereo an der künstlichen Kugel', () => {
     expect(sum / count).toBeLessThan(0.02);
   });
 
+  it('tiefe Falte, die nur von einer Lampe Licht bekommt: Lösung bleibt nah an der Kamera', () => {
+    const lights = DEMO_LIGHTS;
+    const photos = lights.map((light, i) => {
+      const value = i === 0 ? 180 : 0;
+      return { light, rgba: new Uint8ClampedArray([value, value, value, 255]) };
+    });
+    const { normals } = solve({ width: 1, height: 1, photos, mask: new Uint8Array([1]) });
+    expect(Math.hypot(...normals)).toBeCloseTo(1, 3);
+    // Zur Lampe geneigt, aber nicht von der Kamera weg
+    expect(normals[2]).toBeGreaterThan(0.5);
+    expect(normals[1]).toBeGreaterThan(0);
+  });
+
   it('meldet Fortschritt bis 100 %', () => {
     const scene = renderSphere({ size: 64, lights: DEMO_LIGHTS });
     const steps: number[] = [];

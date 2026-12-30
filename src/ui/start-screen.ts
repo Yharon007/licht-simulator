@@ -5,6 +5,7 @@ import type { Cleanup } from './dom';
 export interface StartActions {
   onNew: () => void;
   onDemo: () => void;
+  onPractice: () => Promise<void>;
   onOpen: (id: string, done: boolean) => void;
 }
 
@@ -18,7 +19,10 @@ export function showStartScreen(root: HTMLElement, actions: StartActions): Clean
       <p class="status" role="status" hidden></p>
       <div class="action">
         <button type="button" class="primary" data-new>Neue Figur</button>
-        <button type="button" class="quiet" data-demo>Demo ansehen</button>
+        <div class="pair">
+          <button type="button" class="quiet" data-practice>Übungsfigur</button>
+          <button type="button" class="quiet" data-demo>Demo-Kugel</button>
+        </div>
       </div>
     </main>`;
   const find = finder(root);
@@ -27,6 +31,17 @@ export function showStartScreen(root: HTMLElement, actions: StartActions): Clean
 
   const list = find('.projects');
   const status = find('.status');
+  const practice = find<HTMLButtonElement>('[data-practice]');
+  practice.addEventListener('click', async () => {
+    practice.disabled = true;
+    try {
+      await actions.onPractice();
+    } catch (error) {
+      practice.disabled = false;
+      status.hidden = false;
+      status.textContent = `Das hat nicht geklappt: ${errorText(error)}`;
+    }
+  });
   let urls: string[] = [];
   let closed = false;
   const release = () => {

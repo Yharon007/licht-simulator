@@ -2,6 +2,8 @@ import '@fontsource/barlow/400.css';
 import '@fontsource/barlow/600.css';
 import './style.css';
 import { registerSW } from 'virtual:pwa-register';
+import { brightestImage } from './core/mask';
+import { createPracticeProject } from './project/practice';
 import { createProject } from './project/project';
 import type { Project } from './project/project';
 import { loadProject } from './project/storage';
@@ -49,6 +51,12 @@ async function render(route: Route): Promise<void> {
         go({ screen: 'photos', id: current.id });
       },
       onDemo: () => go({ screen: 'demo' }),
+      async onPractice() {
+        const project = await createPracticeProject();
+        if (thisVisit !== visit) return;
+        current = project;
+        go({ screen: 'photos', id: project.id });
+      },
       onOpen: (id, done) => go({ screen: done ? 'view' : 'photos', id }),
     });
     return;
@@ -88,7 +96,11 @@ function showProjectScreen(screen: ProjectScreen, project: Project): Cleanup {
     case 'solve':
       return showSolveScreen(root, project, () => go({ screen: 'view', id }, true));
     case 'view':
-      return showLightScreen(root, project.figure!, { onEdit: () => go({ screen: 'photos', id }) });
+      return showLightScreen(root, project.figure!, {
+        original: brightestImage(project.photos.map((photo) => photo.rgba)),
+        name: project.name,
+        onEdit: () => go({ screen: 'photos', id }),
+      });
   }
 }
 
