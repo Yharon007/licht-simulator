@@ -1,9 +1,13 @@
+import { srgbToLinear } from '../core/color';
 import type { Point } from '../core/lights';
 import type { Vec3 } from '../core/types';
 import type { Figure } from '../worker/messages';
-import { AMBIENT } from './levels';
+import { MAX_REGIONS } from '../core/regions';
+import { AMBIENT, toneOf } from './levels';
 
 export const MAX_SPOTS = 4;
+/** Höchstens so viele Farben hat ein Rezept auf einer Fläche */
+export const MAX_COLORS = 6;
 
 /** Farbige Lichtquelle (OSL). Maße in Figurgrößen: 1 = halbe Höhe der Figur. */
 export interface Spot {
@@ -31,6 +35,18 @@ export interface LightState {
   levels: number;
   /** Links davon ist das Originalfoto zu sehen (0–1), null = kein Vergleich */
   split: number | null;
+  /** Rezeptfarben je Fläche (1 bis 8), dunkel nach hell, lineares RGB */
+  recipes?: ReadonlyMap<number, readonly Vec3[]>;
+  /** Nur diese Fläche bleibt farbig */
+  focus?: number;
+}
+
+/** Eine Stelle auf der Figur */
+export interface Spotted {
+  /** Farbfläche, 1 bis 8 */
+  region: number;
+  /** Helligkeit unter dem aktuellen Licht, 0 bis 1, so wie das Auge sie sieht */
+  tone: number;
 }
 
 const VERTEX = `#version 300 es
@@ -61,6 +77,12 @@ uniform vec4 uSpotColors[${MAX_SPOTS}];
 uniform bool uGray;
 uniform float uLevels;
 uniform float uSplit;
+uniform sampler2D uRegions;
+uniform int uCounts[${MAX_REGIONS + 1}];
+uniform vec3 uColors[${MAX_REGIONS * MAX_COLORS}];
+uniform float uMeans[${MAX_REGIONS + 1}];
+uniform bool uHasOriginal;
+uniform int uFocus;
 in vec2 vUv;
 in float vScreen;
 out vec4 color;
@@ -92,11 +114,14 @@ vec3 readNormal() {
 void main() {
   vec4 texel = texture(uAlbedo, vUv);
   if (texel.a < 0.004) { color = vec4(0.0); return; }
-  if (vScreen < uSplit) {
+  bool before = vScreen < uSplit;
+  if (before && uHasOriginal) {
     color = vec4(toSrgb(texture(uOriginal, vUv).rgb) * texel.a, texel.a);
     return;
   }
   vec3 albedo = uGray ? PRIMER : texel.rgb / texel.a;
+  int region = int(texture(uRegions, vUv).r * 255.0 + 0.5);
+  int count = before || uGray ? 0 : uCounts[region];
   vec3 normal = readNormal();
 
   float facing = dot(normal, uLight);
@@ -117,7 +142,27 @@ void main() {
       * max(dot(normal, toSpot) / sqrt(squared), 0.0);
   }
 
-  if (uLevels > 0.0) {
+  if (count > 0) {
+    // Rezept: Jede Helligkeit bekommt ihre Farbe. Die Farbe enthält das Licht schon.
+    float dark = toSrgb(vec3(AMBIENT)).r;
+    // Hoch 1,8: Highlights bleiben klein, die Grundfarbe bekommt die größte Fläche
+    float tone = pow(max((toSrgb(vec3(min(light.r, 1.0))).r - dark) / (1.0 - dark), 0.0), 1.8);
+    float place = clamp(tone * float(count), 0.0, float(count) - 0.001);
+    int start = (region - 1) * ${MAX_COLORS};
+    vec3 paint = uColors[start + int(place)];
+    if (uLevels < 0.5) {
+      float soft = clamp(place - 0.5, 0.0, float(count - 1));
+      int low = int(soft);
+      paint = mix(uColors[start + low], uColors[start + min(low + 1, count - 1)], smoothstep(0.15, 0.85, fract(soft)));
+    }
+    // Vertiefungen und Struktur der Figur bleiben sichtbar
+    float detail = dot(albedo, vec3(0.2126, 0.7152, 0.0722)) / uMeans[region];
+    albedo = paint * clamp(pow(detail, 0.6), 0.45, 1.25);
+    light = vec3(1.0);
+  }
+  if (uFocus > 0 && region != uFocus) albedo = vec3(dot(albedo, vec3(0.2126, 0.7152, 0.0722)) * 0.5 + 0.07);
+
+  if (uLevels > 0.0 && count == 0 && !before) {
     vec3 total = light + glow;
     float peak = max(total.r, max(total.g, total.b));
     float dark = toSrgb(vec3(AMBIENT)).r;
@@ -137,7 +182,8 @@ void main() {
 
 const UNIFORMS = [
   'uScale', 'uCrop', 'uNormals', 'uAlbedo', 'uOriginal', 'uSize', 'uFrame', 'uLight', 'uStrength',
-  'uSoftness', 'uSpotCount', 'uSpots', 'uSpotColors', 'uGray', 'uLevels', 'uSplit',
+  'uSoftness', 'uSpotCount', 'uSpots', 'uSpotColors', 'uGray', 'uLevels', 'uSplit', 'uRegions', 'uCounts',
+  'uColors', 'uMeans', 'uHasOriginal', 'uFocus',
 ] as const;
 
 /** Ausschnitt um die Figur, in Bildpixeln */
@@ -158,7 +204,9 @@ export class Relighter {
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly figure: Figure,
-    private readonly original: Uint8ClampedArray,
+    private readonly original: Uint8ClampedArray | null = null,
+    /** Farbfläche je Pixel, siehe findRegions */
+    private readonly regions: Uint8Array = new Uint8Array(figure.width * figure.height),
   ) {
     const bounds = findBounds(figure);
     this.unit = Math.max(bounds.width, bounds.height) / 2;
@@ -191,15 +239,31 @@ export class Relighter {
     };
   }
 
+  /** Punkt auf der Zeichenfläche (CSS-Pixel) -> Stelle auf der Figur, null daneben */
+  pick(point: Point): Spotted | null {
+    const { figure, crop, canvas, state } = this;
+    const scale = this.screenScale();
+    const px = Math.floor(crop.x + crop.width / 2 + (point.x - canvas.offsetLeft - canvas.clientWidth / 2) / scale);
+    const py = Math.floor(crop.y + crop.height / 2 + (point.y - canvas.offsetTop - canvas.clientHeight / 2) / scale);
+    if (!state || px < 0 || py < 0 || px >= figure.width || py >= figure.height) return null;
+    const i = py * figure.width + px;
+    if (figure.albedoImage[i * 4 + 3] < 128) return null;
+    const { direction, strength, softness } = state;
+    const facing = [0, 1, 2].reduce((sum, c) => sum + figure.normals[i * 3 + c] * direction[c], 0);
+    const sky = (0.5 + 0.5 * facing) ** 2;
+    const light = AMBIENT + strength * (Math.max(facing, 0) * (1 - softness) + sky * softness);
+    return { region: this.regions[i], tone: Math.max(0, toneOf(light)) ** 1.8 };
+  }
+
   /** CSS-Pixel pro Figurgröße */
   get unitOnScreen(): number {
     return this.unit * this.screenScale();
   }
 
   /** Aktuelle Ansicht in voller Auflösung, auf neutralem Hintergrund */
-  async toImage(background: string): Promise<Blob> {
+  async toImage(background: string | null, size = 1600): Promise<Blob> {
     const { canvas, crop } = this;
-    const scale = Math.max(1, Math.min(2, 1600 / Math.max(crop.width, crop.height)));
+    const scale = Math.min(size / Math.max(crop.width, crop.height), Math.min(2, size / Math.max(crop.width, crop.height)));
     canvas.width = Math.round(crop.width * scale);
     canvas.height = Math.round(crop.height * scale);
     this.paint();
@@ -207,8 +271,10 @@ export class Relighter {
     copy.width = canvas.width;
     copy.height = canvas.height;
     const context = copy.getContext('2d')!;
-    context.fillStyle = background;
-    context.fillRect(0, 0, copy.width, copy.height);
+    if (background) {
+      context.fillStyle = background;
+      context.fillRect(0, 0, copy.width, copy.height);
+    }
     context.drawImage(canvas, 0, 0);
     this.schedule();
     return new Promise((resolve, reject) =>
@@ -262,11 +328,19 @@ export class Relighter {
     const { width, height } = figure;
     this.createTexture(0);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB16F, width, height, 0, gl.RGB, gl.FLOAT, figure.normals);
-    [figure.albedoImage, this.original].forEach((image, i) => {
+    [figure.albedoImage, this.original ?? figure.albedoImage].forEach((image, i) => {
       this.createTexture(i + 1);
       const bytes = new Uint8Array(image.buffer, image.byteOffset, image.byteLength);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
     });
+    this.createTexture(3);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, width, height, 0, gl.RED, gl.UNSIGNED_BYTE, this.regions);
+    gl.uniform1i(this.uniforms.uRegions, 3);
+    gl.uniform1i(this.uniforms.uHasOriginal, this.original ? 1 : 0);
+    gl.uniform1fv(this.uniforms.uMeans, meanBrightness(figure.albedoImage, this.regions));
     gl.uniform1i(this.uniforms.uNormals, 0);
     gl.uniform1i(this.uniforms.uAlbedo, 1);
     gl.uniform1i(this.uniforms.uOriginal, 2);
@@ -287,8 +361,10 @@ export class Relighter {
   }
 
   private schedule(): void {
-    cancelAnimationFrame(this.frame);
+    // Nicht abbrechen und neu bestellen: Bei schnellen Folgen käme sonst nie ein Bild
+    if (this.frame) return;
     this.frame = requestAnimationFrame(() => {
+      this.frame = 0;
       const { canvas } = this;
       const ratio = Math.min(devicePixelRatio, 2);
       const width = Math.max(1, Math.round(canvas.clientWidth * ratio));
@@ -322,6 +398,15 @@ export class Relighter {
     gl.uniform1i(uniforms.uGray, state.gray ? 1 : 0);
     gl.uniform1f(uniforms.uLevels, state.levels);
     gl.uniform1f(uniforms.uSplit, state.split ?? -1);
+    const counts = new Int32Array(MAX_REGIONS + 1);
+    const colors = new Float32Array(MAX_REGIONS * MAX_COLORS * 3);
+    for (const [region, list] of state.recipes ?? []) {
+      counts[region] = Math.min(list.length, MAX_COLORS);
+      list.slice(0, MAX_COLORS).forEach((value, i) => colors.set(value, ((region - 1) * MAX_COLORS + i) * 3));
+    }
+    gl.uniform1iv(uniforms.uCounts, counts);
+    gl.uniform3fv(uniforms.uColors, colors);
+    gl.uniform1i(uniforms.uFocus, state.focus ?? 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 }
@@ -349,4 +434,17 @@ function grow(box: Crop, margin: number, image: { width: number; height: number 
     width: Math.min(image.width, box.x + box.width + margin) - x,
     height: Math.min(image.height, box.y + box.height + margin) - y,
   };
+}
+
+/** Mittlere Helligkeit je Farbfläche, linear */
+function meanBrightness(image: Uint8Array, regions: Uint8Array): Float32Array {
+  const sums = new Float32Array(MAX_REGIONS + 1);
+  const counts = new Float32Array(MAX_REGIONS + 1);
+  for (let i = 0; i < regions.length; i += 3) {
+    if (image[i * 4 + 3] < 128) continue;
+    const [r, g, b] = [0, 1, 2].map((c) => srgbToLinear(image[i * 4 + c] / 255));
+    sums[regions[i]] += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    counts[regions[i]]++;
+  }
+  return sums.map((sum, i) => (counts[i] ? Math.max(0.004, sum / counts[i]) : 1));
 }

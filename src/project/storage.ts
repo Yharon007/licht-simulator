@@ -58,9 +58,16 @@ async function write(action: (store: (name: StoreName) => IDBObjectStore) => voi
   });
 }
 
+let enabled = true;
+/** Für die Einbettung in eine andere App, die Ergebnisse selbst speichert */
+export function turnStorageOff(): void {
+  enabled = false;
+}
+
 /** Speichert ein Projekt. Die Fotos nur bei Bedarf, weil sie groß sind. */
 export async function saveProject(project: Project, withPhotos = false): Promise<void> {
   project.updatedAt = Date.now();
+  if (!enabled) return;
   const { photos, ambient, figure, ...rest } = project;
   const { width, height, id } = project;
   const thumbnail = await toJpeg(toThumbnail(photos[0].rgba, width, height), 0.85);

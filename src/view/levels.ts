@@ -30,9 +30,13 @@ export function paintLevels(count: number): PaintLevel[] {
   });
 }
 
+/** Wie hell das Auge eine Lichtmenge sieht: 0 = Grundlicht, 1 = volles Licht */
+export function toneOf(light: number): number {
+  const dark = linearToSrgb(AMBIENT);
+  return (linearToSrgb(Math.min(1, light)) - dark) / (1 - dark);
+}
+
 /** Welche Stufe eine Lichtmenge bekommt; muss zur Rechnung im Shader passen */
 export function levelIndex(light: number, count: number): number {
-  const dark = linearToSrgb(AMBIENT);
-  const tone = (linearToSrgb(Math.min(1, light)) - dark) / (1 - dark);
-  return Math.min(count - 1, Math.max(0, Math.floor(tone * count)));
+  return Math.min(count - 1, Math.max(0, Math.floor(toneOf(light) * count)));
 }
