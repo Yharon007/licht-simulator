@@ -1,10 +1,7 @@
-import { linearToSrgb, SRGB_BYTE_TO_LINEAR } from './color';
+import { lampLight, lampLuminance, linearToSrgb } from './color';
+import { estimateCorrections, OVEREXPOSED, SHADOW_RATIO } from './exposure';
 import type { SolveInput, SolveResult } from './types';
 
-/** Ab diesem sRGB-Wert gilt ein Farbkanal als überbelichtet */
-const OVEREXPOSED = 250;
-/** Dunkler als dieser Anteil vom hellsten Wert des Pixels = Schatten */
-const SHADOW_RATIO = 0.08;
 /** Darunter liegen die brauchbaren Lichtrichtungen fast in einer Ebene */
 const MIN_CONDITION = 1e-3;
 
@@ -17,12 +14,13 @@ export function solve(
   input: SolveInput,
   onProgress: (fraction: number) => void = () => {},
 ): SolveResult {
-  const { width, height, photos, mask } = input;
+  const { width, height, photos, mask, ambient } = input;
   if (photos.length < 3) throw new Error('Es braucht mindestens 3 Fotos.');
 
   const normals = new Float32Array(width * height * 3);
   const albedo = new Float32Array(width * height * 3);
   const count = photos.length;
+  const corrections = estimateCorrections(input);
   const brightness = new Float64Array(count);
   const exposed = new Uint8Array(count);
   const use = new Uint8Array(count);
@@ -63,10 +61,7 @@ export function solve(
       for (let i = 0; i < count; i++) {
         const { rgba } = photos[i];
         const r = rgba[p * 4], g = rgba[p * 4 + 1], b = rgba[p * 4 + 2];
-        brightness[i] =
-          0.2126 * SRGB_BYTE_TO_LINEAR[r] +
-          0.7152 * SRGB_BYTE_TO_LINEAR[g] +
-          0.0722 * SRGB_BYTE_TO_LINEAR[b];
+        brightness[i] = corrections[i] * lampLuminance(rgba, ambient, p * 4);
         exposed[i] = r < OVEREXPOSED && g < OVEREXPOSED && b < OVEREXPOSED ? 1 : 0;
         brightest = Math.max(brightest, brightness[i]);
       }
@@ -105,9 +100,9 @@ export function solve(
         const shade = nx * light[0] + ny * light[1] + nz * light[2];
         if (shade <= 0) continue;
         weight += shade * shade;
-        red += shade * SRGB_BYTE_TO_LINEAR[rgba[p * 4]];
-        green += shade * SRGB_BYTE_TO_LINEAR[rgba[p * 4 + 1]];
-        blue += shade * SRGB_BYTE_TO_LINEAR[rgba[p * 4 + 2]];
+        red += shade * corrections[i] * lampLight(rgba, ambient, p * 4);
+        green += shade * corrections[i] * lampLight(rgba, ambient, p * 4 + 1);
+        blue += shade * corrections[i] * lampLight(rgba, ambient, p * 4 + 2);
       }
       if (weight > 0) {
         albedo[p * 3] = red / weight;

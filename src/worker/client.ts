@@ -1,18 +1,15 @@
-import type { WorkerRequest, WorkerResponse } from './messages';
+import type { JobName, Jobs, WorkerResponse } from './messages';
 import SolveWorker from './solve.worker?worker';
 
-type Answer<T extends WorkerRequest['type']> = Extract<
-  WorkerResponse,
-  { type: T extends 'demo' ? 'demo' : 'solved' }
->;
-
 /** Schickt eine Aufgabe an den Hintergrund-Rechner. Abbruch über `signal`. */
-export function runJob<R extends WorkerRequest>(
-  request: R,
+export function runJob<N extends JobName>(
+  name: N,
+  input: Jobs[N]['input'],
   signal: AbortSignal,
   onProgress: (fraction: number) => void = () => {},
-): Promise<Answer<R['type']>> {
+): Promise<Jobs[N]['output']> {
   return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
     const worker = new SolveWorker();
     const stop = () => {
       worker.terminate();
@@ -27,12 +24,12 @@ export function runJob<R extends WorkerRequest>(
       if (data.type === 'progress') return onProgress(data.fraction);
       stop();
       if (data.type === 'error') reject(new Error(data.message));
-      else resolve(data as Answer<R['type']>);
+      else resolve(data.output as Jobs[N]['output']);
     };
     worker.onerror = (event) => {
       stop();
       reject(new Error(event.message || 'Der Hintergrund-Rechner ist abgestürzt.'));
     };
-    worker.postMessage(request);
+    worker.postMessage({ name, input });
   });
 }

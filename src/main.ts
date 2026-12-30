@@ -2,100 +2,95 @@ import '@fontsource/barlow/400.css';
 import '@fontsource/barlow/600.css';
 import './style.css';
 import { registerSW } from 'virtual:pwa-register';
-import { meanAngleError } from './core/synthetic';
-import type { Photo } from './core/types';
+import { createProject } from './project/project';
+import type { Project } from './project/project';
+import { loadProject } from './project/storage';
+import { showDemoScreen } from './ui/demo-screen';
+import type { Cleanup } from './ui/dom';
+import { errorText } from './ui/dom';
 import { showLightScreen } from './ui/light-screen';
-import { runJob } from './worker/client';
+import { showLightsScreen } from './ui/lights-screen';
+import { showMaskScreen } from './ui/mask-screen';
+import { showPhotosScreen } from './ui/photos-screen';
+import { showSolveScreen } from './ui/solve-screen';
+import { showStartScreen } from './ui/start-screen';
 
 registerSW({ immediate: true });
 
+type ProjectScreen = 'photos' | 'lights' | 'mask' | 'solve' | 'view';
+/** Steht im Browser-Verlauf, damit die Zurück-Taste einen Schritt zurückführt */
+type Route = { screen: 'start' | 'demo' } | { screen: ProjectScreen; id: string };
+
 const root = document.querySelector<HTMLElement>('#app')!;
+let current: Project | null = null;
+let cleanup: Cleanup = () => {};
+let visit = 0;
 
-/** Räumt den aktuellen Bildschirm auf (Rechnung abbrechen, Grafik freigeben) */
-let leave: () => void = () => {};
-
-function showStart(): void {
-  leave();
-  leave = () => {};
-  root.innerHTML = `
-    <main class="start">
-      <div class="orb" aria-hidden="true"></div>
-      <h1>Licht-Simulator</h1>
-      <p>Verschiebe ein virtuelles Licht um deine Figur und sieh, wo Highlights und Schatten hinkommen.</p>
-      <button type="button" class="primary">Demo starten</button>
-    </main>`;
-  root.querySelector('button')!.addEventListener('click', () => {
-    // Eigener Verlaufseintrag, damit die Zurück-Taste zum Start führt
-    history.pushState({ screen: 'demo' }, '');
-    void showDemo();
-  });
+function go(route: Route, replace = false): void {
+  history[replace ? 'replaceState' : 'pushState'](route, '');
+  void render(route);
 }
 
-function drawThumbnail(photo: Photo, width: number, height: number): HTMLCanvasElement {
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const pixels = new Uint8ClampedArray(photo.rgba);
-  canvas.getContext('2d')!.putImageData(new ImageData(pixels, width, height), 0, 0);
-  return canvas;
-}
+async function render(route: Route): Promise<void> {
+  const thisVisit = ++visit;
+  cleanup();
+  cleanup = () => {};
+  root.replaceChildren();
 
-async function showDemo(): Promise<void> {
-  leave();
-  const job = new AbortController();
-  leave = () => job.abort();
-  root.innerHTML = `
-    <main class="demo">
-      <h1>Demo: bemalte Kugel</h1>
-      <p>Acht künstliche Fotos derselben Kugel. Nur die Lampe steht jedes Mal woanders.</p>
-      <div class="photos"></div>
-      <div class="action">
-        <progress max="1" value="0" aria-label="Fortschritt" hidden></progress>
-        <p class="status" role="status">Demo-Fotos werden erzeugt …</p>
-        <button type="button" class="primary" disabled>Berechnen</button>
-      </div>
-    </main>`;
-  const status = root.querySelector('.status')!;
-  const button = root.querySelector('button')!;
-  const progress = root.querySelector('progress')!;
-  const fail = (error: unknown) => {
-    if (job.signal.aborted) return;
-    const reason = error instanceof Error ? error.message : String(error);
-    status.textContent = `Das hat nicht geklappt: ${reason} Geh zurück und versuche es noch einmal.`;
-  };
-
-  try {
-    const { scene } = await runJob({ type: 'demo' }, job.signal);
-    const { photos, mask, width, height, trueNormals } = scene;
-    root
-      .querySelector('.photos')!
-      .append(...photos.map((photo) => drawThumbnail(photo, width, height)));
-    status.textContent = '';
-    button.disabled = false;
-    button.addEventListener('click', async () => {
-      button.disabled = true;
-      progress.hidden = false;
-      try {
-        const input = { photos, mask, width, height };
-        const { figure } = await runJob({ type: 'solve', input }, job.signal, (fraction) => {
-          progress.value = fraction;
-          status.textContent = `Flächen werden berechnet: ${Math.round(fraction * 100)} %`;
-        });
-        const error = meanAngleError(figure.normals, trueNormals, mask);
-        const degrees = error.toLocaleString('de', { maximumFractionDigits: 1, minimumFractionDigits: 1 });
-        leave = showLightScreen(
-          root,
-          figure,
-          `Selbsttest: Flächen im Schnitt auf ${degrees}° genau berechnet.`,
-        );
-      } catch (error) {
-        fail(error);
-      }
+  if (route.screen === 'demo') {
+    cleanup = showDemoScreen(root);
+    return;
+  }
+  if (!('id' in route)) {
+    current = null;
+    cleanup = showStartScreen(root, {
+      onNew() {
+        current = createProject();
+        go({ screen: 'photos', id: current.id });
+      },
+      onDemo: () => go({ screen: 'demo' }),
+      onOpen: (id, done) => go({ screen: done ? 'view' : 'photos', id }),
     });
-  } catch (error) {
-    fail(error);
+    return;
+  }
+
+  const { id } = route;
+  if (current?.id !== id) {
+    root.innerHTML = '<main class="page"><p class="status" role="status">Figur wird geöffnet …</p></main>';
+    const loaded = await loadProject(id).catch((error) => {
+      alert(`Die Figur lässt sich nicht öffnen: ${errorText(error)}`);
+      return null;
+    });
+    if (thisVisit !== visit) return;
+    if (!loaded) return go({ screen: 'start' }, true);
+    current = loaded;
+  }
+  cleanup = showProjectScreen(availableScreen(route.screen, current), current);
+}
+
+/** Fehlt etwas (z. B. nach geänderten Fotos), geht es beim nötigen Schritt weiter */
+function availableScreen(wanted: ProjectScreen, project: Project): ProjectScreen {
+  if (!project.aligned) return 'photos';
+  if (wanted === 'solve' && !project.mask) return 'mask';
+  if (wanted === 'view' && !project.figure) return project.mask ? 'mask' : 'lights';
+  return wanted;
+}
+
+function showProjectScreen(screen: ProjectScreen, project: Project): Cleanup {
+  const { id } = project;
+  switch (screen) {
+    case 'photos':
+      return showPhotosScreen(root, project, () => go({ screen: 'lights', id }));
+    case 'lights':
+      return showLightsScreen(root, project, () => go({ screen: 'mask', id }));
+    case 'mask':
+      return showMaskScreen(root, project, () => go({ screen: 'solve', id }));
+    case 'solve':
+      return showSolveScreen(root, project, () => go({ screen: 'view', id }, true));
+    case 'view':
+      return showLightScreen(root, project.figure!, { onEdit: () => go({ screen: 'photos', id }) });
   }
 }
 
-window.addEventListener('popstate', showStart);
-showStart();
+window.addEventListener('popstate', (event) => render((event.state as Route) ?? { screen: 'start' }));
+render((history.state as Route) ?? { screen: 'start' });

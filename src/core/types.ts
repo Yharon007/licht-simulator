@@ -15,6 +15,8 @@ export interface SolveInput {
   width: number;
   height: number;
   photos: Photo[];
+  /** Foto ohne Lampe (sRGB); wird von allen Fotos abgezogen */
+  ambient?: Uint8ClampedArray | null;
   /** 1 = Figur, 0 = Hintergrund */
   mask: Uint8Array;
 }
@@ -26,4 +28,11 @@ export interface SolveResult {
   normals: Float32Array;
   /** Grundfarbe ohne Licht, linear, 3 Werte pro Pixel */
   albedo: Float32Array;
+}
+
+/** Glanzkugel im Bild: Mittelpunkt und Radius in Pixeln (y nach unten) */
+export interface Ball {
+  x: number;
+  y: number;
+  r: number;
 }

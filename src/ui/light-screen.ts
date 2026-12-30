@@ -5,7 +5,7 @@ import type { Figure } from '../worker/messages';
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
 
 /** Baut die Licht-Ansicht auf. Gibt eine Funktion zum Aufräumen zurück. */
-export function showLightScreen(root: HTMLElement, figure: Figure, note: string): () => void {
+export function showLightScreen(root: HTMLElement, figure: Figure, options: { note?: string; onEdit?: () => void }): () => void {
   root.innerHTML = `
     <main class="light">
       <div class="stage" tabindex="0" role="application"
@@ -14,7 +14,7 @@ export function showLightScreen(root: HTMLElement, figure: Figure, note: string)
         <div class="lamp" aria-hidden="true"></div>
       </div>
       <section class="panel" aria-label="Licht einstellen">
-        <p class="note"></p>
+        <p class="note" hidden></p>
         <label class="slider">
           <span>Höhe</span>
           <input type="range" name="height" min="0.1" max="2" step="0.01" value="0.6">
@@ -29,6 +29,7 @@ export function showLightScreen(root: HTMLElement, figure: Figure, note: string)
           <button type="button" data-gray="false">Originalfarben</button>
           <button type="button" data-gray="true">Grau</button>
         </div>
+        <button type="button" class="quiet" data-edit hidden>Fotos, Licht oder Maske ändern</button>
       </section>
     </main>`;
 
@@ -38,7 +39,14 @@ export function showLightScreen(root: HTMLElement, figure: Figure, note: string)
   const heightInput = find<HTMLInputElement>('[name=height]');
   const strengthInput = find<HTMLInputElement>('[name=strength]');
   const buttons = [...root.querySelectorAll<HTMLButtonElement>('[data-gray]')];
-  find('.note').textContent = note;
+  if (options.note) {
+    find('.note').textContent = options.note;
+    find('.note').hidden = false;
+  }
+  if (options.onEdit) {
+    find('[data-edit]').hidden = false;
+    find('[data-edit]').addEventListener('click', options.onEdit);
+  }
 
   const relighter = new Relighter(find<HTMLCanvasElement>('canvas'), figure);
   let gray = false;
